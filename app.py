@@ -2,20 +2,16 @@ import os
 import re
 import json
 import pickle
-import time
 from typing import Dict, List, Optional
 
 import numpy as np
-import shap
-import tensorflow as tf
+import onnxruntime as ort
 from fastapi import FastAPI, HTTPException
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import FileResponse
-from lime.lime_text import LimeTextExplainer
 from openai import OpenAI
 from pydantic import BaseModel
 from tavily import TavilyClient
-from tensorflow.keras.preprocessing.sequence import pad_sequences
 
 # ---------------------------------------------------------------------------
 # Configuration
@@ -29,9 +25,11 @@ DISCLAIMER = (
 )
 
 # ---------------------------------------------------------------------------
-# Load Artifacts
+# Load Artifacts (Lightweight ONNX Runtime)
 # ---------------------------------------------------------------------------
-model = tf.keras.models.load_model(os.path.join(PROJECT_DIR, "clarityai_cnn_lstm.keras"))
+onnx_path = os.path.join(PROJECT_DIR, "clarityai_cnn_lstm.onnx")
+ort_session = ort.InferenceSession(onnx_path, providers=["CPUExecutionProvider"])
+input_name = ort_session.get_inputs()[0].name
 
 with open(os.path.join(PROJECT_DIR, "clarityai_tokenizer.pkl"), "rb") as f:
     tokenizer = pickle.load(f)
@@ -49,9 +47,6 @@ calibration_metrics = load_json_safe("calibration_metrics.json")
 xai_benchmark = load_json_safe("xai_benchmark.json")
 megafake_benchmark = load_json_safe("megafake_benchmark.json")
 
-# Explainers
-lime_explainer = LimeTextExplainer(class_names=["Label 0", "Label 1"])
-
 
 def clean_text(text: str) -> str:
     text = str(text).lower()
@@ -61,21 +56,28 @@ def clean_text(text: str) -> str:
     return re.sub(r"\s+", " ", text).strip()
 
 
+def pad_sequences_np(sequences: List[List[int]], maxlen: int = MAX_LEN) -> np.ndarray:
+    """Pure NumPy post-padding/post-truncation (replaces Keras pad_sequences)."""
+    out = np.zeros((len(sequences), maxlen), dtype=np.float32)
+    for i, seq in enumerate(sequences):
+        if not seq:
+            continue
+        trunc = seq[:maxlen]
+        out[i, : len(trunc)] = trunc
+    return out
+
+
 def predict_proba_texts(texts) -> np.ndarray:
     if isinstance(texts, np.ndarray):
         texts = texts.tolist()
     cleaned = [clean_text(t) for t in texts]
     seqs = tokenizer.texts_to_sequences(cleaned)
-    padded = pad_sequences(seqs, maxlen=MAX_LEN, padding="post", truncating="post")
-    p1 = model.predict(padded, batch_size=64, verbose=0).ravel()
+    padded = pad_sequences_np(seqs, maxlen=MAX_LEN)
+    raw = ort_session.run(None, {input_name: padded})[0]
+    p1 = np.asarray(raw, dtype=np.float32).ravel()
     p0 = 1.0 - p1
     return np.column_stack([p0, p1])
 
-
-masker = shap.maskers.Text(r"\W+")
-shap_explainer = shap.Explainer(
-    predict_proba_texts, masker, output_names=["Label 0", "Label 1"]
-)
 
 # Groq & Tavily Clients
 groq_api_key = os.getenv("GROQ_API_KEY")
@@ -106,11 +108,6 @@ def generate_rationale(
     text: str,
     pred_label: int,
     prob_p1: float,
-    jaccard: float,
-    trust_level: str,
-    shared_tokens: List[str],
-    shap_top: List[tuple],
-    lime_top: List[tuple],
 ) -> str:
     if not groq_client:
         return (
@@ -118,25 +115,18 @@ def generate_rationale(
             "to enable plain-English rationale generation."
         )
 
-    shap_summary = ", ".join([f"{w} ({v:+.4f})" for w, v in shap_top])
-    lime_summary = ", ".join([f"{w} ({v:+.4f})" for w, v in lime_top])
-
     prompt = f"""You are explaining a text-classification model's prediction to a non-technical user.
 
 Model Output:
 - Predicted Label: Label {pred_label}
 - Predicted Probability for Label 1: {prob_p1:.4f} ({prob_p1*100:.1f}%)
-- SHAP-LIME Agreement: {jaccard*100:.1f}% Jaccard overlap ({trust_level})
-- Shared Top Tokens: {shared_tokens}
-- SHAP Top 10 Tokens (word & weight toward Label 1): {shap_summary}
-- LIME Top 10 Tokens (word & weight toward Label 1): {lime_summary}
 
 Article Snippet:
 \"\"\"{text}\"\"\"
 
 Instructions:
-1. Write a concise 2-3 sentence plain-English rationale explaining which vocabulary/style cues pushed the prediction toward Label {pred_label}, referencing only the tokens listed above.
-2. Briefly note that SHAP-LIME agreement is {trust_level.lower()} ({jaccard*100:.1f}%).
+1. Write a concise 2-3 sentence plain-English rationale explaining which writing-style or vocabulary cues in the snippet likely influenced a Label {pred_label} style score.
+2. Note that SHAP/LIME token attributions are disabled in the lightweight cloud deployment.
 3. Do NOT claim to fact-check the article or verify whether its claims are true or false.
 """
     try:
@@ -307,70 +297,20 @@ def predict(req: PredictRequest):
 
     snippet = " ".join(cleaned.split()[:120])
 
-    # 1. Core prediction
+    # 1. Core prediction (ONNX Runtime)
     proba = predict_proba_texts([snippet])[0]
     prob_p1 = float(proba[1])
     pred_label = int(prob_p1 >= 0.5)
     confidence = prob_p1 if pred_label == 1 else (1.0 - prob_p1)
 
-    # 2. LIME
-    t0 = time.time()
-    lime_exp = lime_explainer.explain_instance(
-        snippet, predict_proba_texts, num_features=10, num_samples=150
-    )
-    lime_latency = round(time.time() - t0, 3)
-    lime_top = [(w.lower(), float(s)) for w, s in lime_exp.as_list(label=1)]
-    lime_tokens = {w for w, _ in lime_top}
-
-    # 3. SHAP
-    t1 = time.time()
-    shap_values = shap_explainer([snippet], max_evals=120)
-    shap_latency = round(time.time() - t1, 3)
-
-    vals_1 = shap_values.values[0, :, 1]
-    words_1 = [w.strip().lower() for w in shap_values.data[0]]
-    pairs = [(w, float(v)) for w, v in zip(words_1, vals_1) if w.isalpha()]
-    pairs.sort(key=lambda x: abs(x[1]), reverse=True)
-
-    seen = set()
-    shap_top: List[tuple] = []
-    for w, v in pairs:
-        if w not in seen:
-            seen.add(w)
-            shap_top.append((w, v))
-        if len(shap_top) == 10:
-            break
-    shap_tokens = {w for w, _ in shap_top}
-
-    # 4. Dual-explainer consensus
-    overlap = sorted(list(shap_tokens.intersection(lime_tokens)))
-    union = shap_tokens.union(lime_tokens)
-    jaccard = len(overlap) / len(union) if union else 0.0
-
-    if jaccard >= 0.45:
-        trust_level = "High Agreement"
-    elif jaccard >= 0.25:
-        trust_level = "Moderate Agreement"
-    else:
-        trust_level = "Low Agreement"
-
-    # 5. Rationale (Groq)
+    # 2. Rationale (Groq)
     rationale = (
-        generate_rationale(
-            snippet,
-            pred_label,
-            prob_p1,
-            jaccard,
-            trust_level,
-            overlap,
-            shap_top,
-            lime_top,
-        )
+        generate_rationale(snippet, pred_label, prob_p1)
         if req.include_rationale
         else ""
     )
 
-    # 6. Live Web Verification (RAG)
+    # 3. Live Web Verification (RAG)
     rag_result = run_live_rag(req.text.strip())
 
     return {
@@ -380,17 +320,17 @@ def predict(req: PredictRequest):
         "confidence": round(confidence, 4),
         "calibration_bin": get_calibration_note(prob_p1),
         "consensus": {
-            "jaccard": round(jaccard, 4),
-            "trust_level": trust_level,
-            "shared_tokens": overlap,
+            "jaccard": 0.0,
+            "trust_level": "Disabled (Lite Mode)",
+            "shared_tokens": [],
         },
         "lime": {
-            "latency_sec": lime_latency,
-            "tokens": [{"word": w, "weight": round(s, 4)} for w, s in lime_top],
+            "latency_sec": 0.0,
+            "tokens": [],
         },
         "shap": {
-            "latency_sec": shap_latency,
-            "tokens": [{"word": w, "weight": round(s, 4)} for w, s in shap_top],
+            "latency_sec": 0.0,
+            "tokens": [],
         },
         "rationale": rationale,
         "rag": rag_result,

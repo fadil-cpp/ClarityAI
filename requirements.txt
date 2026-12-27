@@ -2,8 +2,6 @@ fastapi
 uvicorn[standard]
 pydantic
 numpy
-tensorflow-cpu
-shap
-lime
+onnxruntime
 openai
 tavily-python
