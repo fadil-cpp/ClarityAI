@@ -1,0 +1,421 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>ClarityAI — Explainable Fake News Detection</title>
+  <style>
+    :root {
+      --bg: #f6f6f5;
+      --card: #ffffff;
+      --text: #161616;
+      --muted: #5c5c5c;
+      --border: #dcdcd9;
+      --accent: #161616;
+      --pos: #b91c1c;
+      --pos-bg: #fee2e2;
+      --neg: #1d4ed8;
+      --neg-bg: #dbeafe;
+    }
+    * { box-sizing: border-box; }
+    body {
+      margin: 0;
+      font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif;
+      background: var(--bg);
+      color: var(--text);
+      line-height: 1.5;
+    }
+    header {
+      background: var(--card);
+      border-bottom: 1px solid var(--border);
+      padding: 18px 28px;
+      display: flex;
+      justify-content: space-between;
+      align-items: center;
+    }
+    header h1 { margin: 0; font-size: 1.15rem; font-weight: 700; letter-spacing: -0.02em; }
+    header span { font-size: 0.85rem; color: var(--muted); }
+    nav {
+      display: flex;
+      gap: 6px;
+      padding: 12px 28px 0;
+      border-bottom: 1px solid var(--border);
+      background: var(--card);
+    }
+    nav button {
+      background: none;
+      border: none;
+      padding: 10px 16px;
+      font-size: 0.9rem;
+      color: var(--muted);
+      cursor: pointer;
+      border-bottom: 2px solid transparent;
+      font-weight: 500;
+    }
+    nav button.active {
+      color: var(--text);
+      border-bottom-color: var(--accent);
+      font-weight: 600;
+    }
+    main { max-width: 1120px; margin: 24px auto; padding: 0 24px 48px; }
+    .tab { display: none; }
+    .tab.active { display: block; }
+    .card {
+      background: var(--card);
+      border: 1px solid var(--border);
+      border-radius: 6px;
+      padding: 20px;
+      margin-bottom: 18px;
+    }
+    .grid-2 { display: grid; grid-template-columns: 1fr 1fr; gap: 18px; }
+    .grid-4 { display: grid; grid-template-columns: repeat(4, 1fr); gap: 14px; }
+    .kpi { border: 1px solid var(--border); border-radius: 6px; padding: 14px; background: #fafaf9; }
+    .kpi .label { font-size: 0.78rem; color: var(--muted); text-transform: uppercase; letter-spacing: 0.04em; }
+    .kpi .value { font-size: 1.4rem; font-weight: 700; margin-top: 4px; }
+    textarea {
+      width: 100%;
+      min-height: 150px;
+      padding: 12px;
+      border: 1px solid var(--border);
+      border-radius: 6px;
+      font-family: inherit;
+      font-size: 0.95rem;
+      resize: vertical;
+      background: #fff;
+      color: var(--text);
+    }
+    .btn {
+      margin-top: 12px;
+      padding: 10px 18px;
+      background: var(--accent);
+      color: #fff;
+      border: none;
+      border-radius: 6px;
+      font-size: 0.9rem;
+      font-weight: 600;
+      cursor: pointer;
+    }
+    .btn:disabled { opacity: 0.55; cursor: not-allowed; }
+    .token-list { display: flex; flex-wrap: wrap; gap: 8px; margin-top: 10px; }
+    .chip {
+      padding: 4px 10px;
+      border-radius: 4px;
+      font-size: 0.85rem;
+      font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
+      border: 1px solid var(--border);
+    }
+    .chip.pos { background: var(--pos-bg); color: var(--pos); border-color: #fca5a5; }
+    .chip.neg { background: var(--neg-bg); color: var(--neg); border-color: #93c5fd; }
+    table { width: 100%; border-collapse: collapse; font-size: 0.9rem; }
+    th, td { text-align: left; padding: 8px 10px; border-bottom: 1px solid var(--border); }
+    th { font-size: 0.78rem; color: var(--muted); text-transform: uppercase; }
+    .disclaimer {
+      font-size: 0.82rem;
+      color: var(--muted);
+      border-top: 1px solid var(--border);
+      padding-top: 12px;
+      margin-top: 16px;
+    }
+    .error { color: var(--pos); font-size: 0.9rem; margin-top: 8px; }
+    @media (max-width: 820px) {
+      .grid-2, .grid-4 { grid-template-columns: 1fr; }
+    }
+  </style>
+</head>
+<body>
+  <header>
+    <h1>ClarityAI</h1>
+    <span>Hybrid FastText + CNN–LSTM · Calibrated XAI · Live Web RAG</span>
+  </header>
+
+  <nav>
+    <button class="active" onclick="showTab('analysis', this)">Article Analysis</button>
+    <button onclick="showTab('tokens', this)">Token Explanations</button>
+    <button onclick="showTab('performance', this)">Model Performance</button>
+    <button onclick="showTab('megafake', this)">MegaFake Testing</button>
+  </nav>
+
+  <main>
+    <!-- Tab 1: Article Analysis -->
+    <section id="analysis" class="tab active">
+      <div class="card">
+        <h3 style="margin-top:0;">Analyze Article</h3>
+        <textarea id="articleInput" placeholder="Paste a news headline or article snippet (at least 5 words)..."></textarea>
+        <div>
+          <button id="analyzeBtn" class="btn" onclick="runPrediction()">Analyze Article</button>
+          <span id="statusText" style="margin-left:12px; font-size:0.88rem; color:var(--muted);"></span>
+        </div>
+        <div id="errorBox" class="error"></div>
+      </div>
+
+      <div id="resultCard" class="card" style="display:none;">
+        <div class="grid-4">
+          <div class="kpi">
+            <div class="label">Prediction</div>
+            <div class="value" id="resLabel">—</div>
+          </div>
+          <div class="kpi">
+            <div class="label">Confidence</div>
+            <div class="value" id="resConf">—</div>
+          </div>
+          <div class="kpi">
+            <div class="label">SHAP–LIME Consensus</div>
+            <div class="value" id="resJaccard">—</div>
+          </div>
+          <div class="kpi">
+            <div class="label">Trust Level</div>
+            <div class="value" id="resTrust" style="font-size:1.1rem;">—</div>
+          </div>
+        </div>
+
+        <div style="margin-top:18px;">
+          <strong>Calibration Note (Holdout Bin):</strong>
+          <span id="resCalib" style="color:var(--muted);">—</span>
+        </div>
+
+        <div style="margin-top:16px;">
+          <strong>Plain-English Rationale (Groq LLM):</strong>
+          <p id="resRationale" style="margin:6px 0 0;">—</p>
+        </div>
+
+        <div class="disclaimer" id="resDisclaimer">
+          ClarityAI analyzes writing style and patterns alongside live web evidence. Automated verdicts can still be incomplete or wrong. Always verify with trusted sources.
+        </div>
+      </div>
+
+      <div id="ragCard" class="card" style="display:none;">
+        <div style="display:flex; justify-content:space-between; align-items:center; flex-wrap:wrap; gap:8px;">
+          <h3 style="margin:0;">Live Web Verification (RAG)</h3>
+          <span id="ragVerdictBadge" class="chip" style="font-weight:700;">—</span>
+        </div>
+        <p style="font-size:0.82rem; color:var(--muted); margin:6px 0 10px;">
+          Search query: <span id="ragQuery">—</span>
+        </p>
+        <p id="ragSummary" style="margin:0 0 12px;">—</p>
+        <div id="ragSources" style="display:flex; flex-direction:column; gap:8px;"></div>
+      </div>
+    </section>
+
+    <!-- Tab 2: Token Explanations -->
+    <section id="tokens" class="tab">
+      <div class="grid-2">
+        <div class="card">
+          <h3 style="margin-top:0;">LIME Top 10 Tokens <span id="limeLat" style="font-weight:400; color:var(--muted); font-size:0.85rem;"></span></h3>
+          <div id="limeTokens" class="token-list"><span style="color:var(--muted);">Run an analysis first.</span></div>
+        </div>
+        <div class="card">
+          <h3 style="margin-top:0;">SHAP Top 10 Tokens <span id="shapLat" style="font-weight:400; color:var(--muted); font-size:0.85rem;"></span></h3>
+          <div id="shapTokens" class="token-list"><span style="color:var(--muted);">Run an analysis first.</span></div>
+        </div>
+      </div>
+      <div class="card">
+        <h3 style="margin-top:0;">Shared Consensus Tokens</h3>
+        <div id="sharedTokens" class="token-list"><span style="color:var(--muted);">Run an analysis first.</span></div>
+        <p style="font-size:0.82rem; color:var(--muted); margin-top:12px;">
+          Red chips push probability toward Label 1 (Fake); blue chips push toward Label 0 (Real).
+        </p>
+      </div>
+    </section>
+
+    <!-- Tab 3: Model Performance -->
+    <section id="performance" class="tab">
+      <div class="card">
+        <h3 style="margin-top:0;">WELFake Holdout Test Metrics (n = 6,366)</h3>
+        <div class="grid-4" id="welfakeKpis"></div>
+      </div>
+      <div class="card">
+        <h3 style="margin-top:0;">XAI Quality Benchmark (SHAP vs. LIME)</h3>
+        <table id="xaiTable">
+          <thead><tr><th>Metric</th><th>LIME</th><th>SHAP</th></tr></thead>
+          <tbody></tbody>
+        </table>
+      </div>
+      <div class="card">
+        <h3 style="margin-top:0;">Confidence Calibration (Per-Bin Reliability)</h3>
+        <table id="calibTable">
+          <thead><tr><th>Bin Range</th><th>Count</th><th>Mean Pred</th><th>Actual Rate</th><th>Gap</th></tr></thead>
+          <tbody></tbody>
+        </table>
+      </div>
+    </section>
+
+    <!-- Tab 4: MegaFake Testing -->
+    <section id="megafake" class="tab">
+      <div class="card">
+        <h3 style="margin-top:0;">Zero-Shot Robustness (MegaFake, No Retraining)</h3>
+        <div class="grid-2" id="megaKpis" style="margin-bottom:16px;"></div>
+        <h4 style="margin:12px 0 8px;">Accuracy by Subset</h4>
+        <table id="megaSubsetTable">
+          <thead><tr><th>Subset</th><th>Samples</th><th>Accuracy</th></tr></thead>
+          <tbody></tbody>
+        </table>
+        <h4 style="margin:20px 0 8px;">Accuracy by Generation Category</h4>
+        <table id="megaCatTable">
+          <thead><tr><th>Category</th><th>True Label</th><th>Samples</th><th>Accuracy</th><th>Mean P(Label 1)</th></tr></thead>
+          <tbody></tbody>
+        </table>
+      </div>
+    </section>
+  </main>
+
+  <script>
+    function showTab(id, btn) {
+      document.querySelectorAll('.tab').forEach(el => el.classList.remove('active'));
+      document.querySelectorAll('nav button').forEach(b => b.classList.remove('active'));
+      document.getElementById(id).classList.add('active');
+      btn.classList.add('active');
+    }
+
+    function renderChips(containerId, items) {
+      const el = document.getElementById(containerId);
+      el.innerHTML = '';
+      if (!items || !items.length) {
+        el.innerHTML = '<span style="color:var(--muted);">None</span>';
+        return;
+      }
+      items.forEach(item => {
+        const span = document.createElement('span');
+        if (typeof item === 'string') {
+          span.className = 'chip';
+          span.textContent = item;
+        } else {
+          span.className = 'chip ' + (item.weight >= 0 ? 'pos' : 'neg');
+          span.textContent = `${item.word} (${item.weight >= 0 ? '+' : ''}${item.weight.toFixed(4)})`;
+        }
+        el.appendChild(span);
+      });
+    }
+
+    async function runPrediction() {
+      const text = document.getElementById('articleInput').value.trim();
+      const btn = document.getElementById('analyzeBtn');
+      const status = document.getElementById('statusText');
+      const err = document.getElementById('errorBox');
+      err.textContent = '';
+
+      if (!text) {
+        err.textContent = 'Please paste an article snippet first.';
+        return;
+      }
+
+      btn.disabled = true;
+      status.textContent = 'Running CNN–LSTM, LIME, SHAP, Groq rationale & Live Web RAG (~10–15s)...';
+
+      try {
+        const res = await fetch('/api/predict', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ text, include_rationale: true })
+        });
+        const data = await res.json();
+        if (!res.ok) throw new Error(data.detail || 'Prediction failed.');
+
+        document.getElementById('resultCard').style.display = 'block';
+        document.getElementById('resLabel').textContent = data.label_text;
+        document.getElementById('resConf').textContent = `${(data.confidence * 100).toFixed(2)}%`;
+        document.getElementById('resJaccard').textContent = `${(data.consensus.jaccard * 100).toFixed(1)}%`;
+        document.getElementById('resTrust').textContent = data.consensus.trust_level;
+
+        const cb = data.calibration_bin;
+        document.getElementById('resCalib').textContent = cb && cb.bin
+          ? `Bin ${cb.bin} (n=${cb.count}): mean predicted ${(cb.mean_pred*100).toFixed(1)}% vs actual ${(cb.actual_rate*100).toFixed(1)}% (gap ${cb.gap >= 0 ? '+' : ''}${(cb.gap*100).toFixed(1)}%).`
+          : 'Not available.';
+
+        document.getElementById('resRationale').textContent = data.rationale || '—';
+        document.getElementById('resDisclaimer').textContent = data.disclaimer;
+
+        // Live Web Verification (RAG)
+        const ragCard = document.getElementById('ragCard');
+        if (data.rag) {
+          ragCard.style.display = 'block';
+          const badge = document.getElementById('ragVerdictBadge');
+          badge.textContent = data.rag.verdict;
+          badge.className = 'chip ' + (
+            data.rag.verdict === 'Supported' ? 'neg' :
+            data.rag.verdict === 'Contradicted' ? 'pos' : ''
+          );
+          document.getElementById('ragQuery').textContent = data.rag.query || '—';
+          document.getElementById('ragSummary').textContent = data.rag.summary || '—';
+
+          const srcEl = document.getElementById('ragSources');
+          srcEl.innerHTML = '';
+          (data.rag.sources || []).forEach((s, idx) => {
+            const a = document.createElement('a');
+            a.href = s.url;
+            a.target = '_blank';
+            a.rel = 'noopener noreferrer';
+            a.style.cssText = 'color:var(--text); text-decoration:none; border:1px solid var(--border); padding:8px 10px; border-radius:6px; background:#fafaf9; font-size:0.85rem;';
+            a.innerHTML = `<strong>[${idx + 1}] ${s.title}</strong><br><span style="color:var(--muted);">${s.url}</span>`;
+            srcEl.appendChild(a);
+          });
+        }
+
+        document.getElementById('limeLat').textContent = `(${data.lime.latency_sec}s)`;
+        document.getElementById('shapLat').textContent = `(${data.shap.latency_sec}s)`;
+        renderChips('limeTokens', data.lime.tokens);
+        renderChips('shapTokens', data.shap.tokens);
+        renderChips('sharedTokens', data.consensus.shared_tokens);
+        status.textContent = 'Done.';
+      } catch (e) {
+        err.textContent = e.message;
+        status.textContent = '';
+      } finally {
+        btn.disabled = false;
+      }
+    }
+
+    async function loadMetrics() {
+      try {
+        const res = await fetch('/api/metrics');
+        const m = await res.json();
+
+        const wf = m.welfake;
+        document.getElementById('welfakeKpis').innerHTML = `
+          <div class="kpi"><div class="label">Accuracy</div><div class="value">${(wf.accuracy*100).toFixed(2)}%</div></div>
+          <div class="kpi"><div class="label">Macro F1</div><div class="value">${wf.macro_f1.toFixed(4)}</div></div>
+          <div class="kpi"><div class="label">Brier Score</div><div class="value">${m.calibration.brier_score ?? '—'}</div></div>
+          <div class="kpi"><div class="label">Mean Jaccard</div><div class="value">${m.xai.mean_jaccard_overlap != null ? (m.xai.mean_jaccard_overlap*100).toFixed(1)+'%' : '—'}</div></div>
+        `;
+
+        if (m.xai.LIME && m.xai.SHAP) {
+          document.querySelector('#xaiTable tbody').innerHTML = `
+            <tr><td>Completeness (higher = better)</td><td>${m.xai.LIME.completeness_mean}</td><td>${m.xai.SHAP.completeness_mean}</td></tr>
+            <tr><td>Sufficiency (lower = better)</td><td>${m.xai.LIME.sufficiency_mean}</td><td>${m.xai.SHAP.sufficiency_mean}</td></tr>
+            <tr><td>Mean Latency (sec)</td><td>${m.xai.LIME.latency_sec_mean}</td><td>${m.xai.SHAP.latency_sec_mean}</td></tr>
+          `;
+        }
+
+        if (m.calibration.bins) {
+          document.querySelector('#calibTable tbody').innerHTML = m.calibration.bins.map(b => `
+            <tr>
+              <td>${b.bin}</td><td>${b.count}</td>
+              <td>${b.mean_pred.toFixed(4)}</td><td>${b.actual_rate.toFixed(4)}</td>
+              <td>${b.gap >= 0 ? '+' : ''}${b.gap.toFixed(4)}</td>
+            </tr>
+          `).join('');
+        }
+
+        if (m.megafake.total_evaluated) {
+          document.getElementById('megaKpis').innerHTML = `
+            <div class="kpi"><div class="label">Overall Zero-Shot Accuracy</div><div class="value">${(m.megafake.overall_accuracy*100).toFixed(2)}%</div></div>
+            <div class="kpi"><div class="label">Total Articles Evaluated</div><div class="value">${m.megafake.total_evaluated.toLocaleString()}</div></div>
+          `;
+          document.querySelector('#megaSubsetTable tbody').innerHTML = m.megafake.by_subset.map(s => `
+            <tr><td>${s.subset}</td><td>${s.n}</td><td>${(s.accuracy*100).toFixed(2)}%</td></tr>
+          `).join('');
+          document.querySelector('#megaCatTable tbody').innerHTML = m.megafake.by_category.map(c => `
+            <tr>
+              <td>${c.category}</td><td>${c.true_label}</td><td>${c.n}</td>
+              <td>${(c.accuracy*100).toFixed(2)}%</td><td>${c.mean_p1.toFixed(4)}</td>
+            </tr>
+          `).join('');
+        }
+      } catch (err) {
+        console.error('Failed to load metrics:', err);
+      }
+    }
+
+    loadMetrics();
+  </script>
+</body>
+</html>

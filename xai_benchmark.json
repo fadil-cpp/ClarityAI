@@ -1,0 +1,15 @@
+{
+  "n_samples": 30,
+  "top_k": 10,
+  "mean_jaccard_overlap": 0.1486,
+  "LIME": {
+    "completeness_mean": 0.1621,
+    "sufficiency_mean": 0.1036,
+    "latency_sec_mean": 0.701
+  },
+  "SHAP": {
+    "completeness_mean": 0.1932,
+    "sufficiency_mean": 0.0565,
+    "latency_sec_mean": 6.124
+  }
+}

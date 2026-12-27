@@ -1,0 +1,9 @@
+fastapi
+uvicorn[standard]
+pydantic
+numpy
+tensorflow-cpu
+shap
+lime
+openai
+tavily-python

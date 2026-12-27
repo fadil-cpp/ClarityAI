@@ -1,0 +1,9 @@
+__pycache__/
+*.pyc
+.env
+venv/
+.venv/
+
+clarityai_fasttext.model.wv.vectors_ngrams.npy
+WELFake_Dataset.csv
+clarityai_fasttext.model
