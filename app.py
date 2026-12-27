@@ -1,7 +1,6 @@
 import os
 import re
 import json
-import pickle
 from typing import Dict, List, Optional
 
 import numpy as np
@@ -25,14 +24,14 @@ DISCLAIMER = (
 )
 
 # ---------------------------------------------------------------------------
-# Load Artifacts (Lightweight ONNX Runtime)
+# Load Artifacts (Lightweight ONNX Runtime + JSON Tokenizer Vocab)
 # ---------------------------------------------------------------------------
 onnx_path = os.path.join(PROJECT_DIR, "clarityai_cnn_lstm.onnx")
 ort_session = ort.InferenceSession(onnx_path, providers=["CPUExecutionProvider"])
 input_name = ort_session.get_inputs()[0].name
 
-with open(os.path.join(PROJECT_DIR, "clarityai_tokenizer.pkl"), "rb") as f:
-    tokenizer = pickle.load(f)
+with open(os.path.join(PROJECT_DIR, "tokenizer_vocab.json"), "r", encoding="utf-8") as f:
+    word_index = json.load(f)
 
 
 def load_json_safe(filename: str) -> Dict:
@@ -71,7 +70,7 @@ def predict_proba_texts(texts) -> np.ndarray:
     if isinstance(texts, np.ndarray):
         texts = texts.tolist()
     cleaned = [clean_text(t) for t in texts]
-    seqs = tokenizer.texts_to_sequences(cleaned)
+    seqs = [[word_index[w] for w in c.split() if w in word_index] for c in cleaned]
     padded = pad_sequences_np(seqs, maxlen=MAX_LEN)
     raw = ort_session.run(None, {input_name: padded})[0]
     p1 = np.asarray(raw, dtype=np.float32).ravel()
