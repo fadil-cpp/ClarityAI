@@ -118,7 +118,8 @@ def generate_rationale(
 
 Model Output:
 - Predicted Label: Label {pred_label}
-- Predicted Probability for Label 1: {prob_p1:.4f} ({prob_p1*100:.1f}%)
+- Label Meaning: Label 0 = Likely Fake, Label 1 = Likely Real
+- Predicted Probability for Label 1 (Real): {prob_p1:.4f} ({prob_p1*100:.1f}%)
 
 Article Snippet:
 \"\"\"{text}\"\"\"
@@ -314,7 +315,7 @@ def predict(req: PredictRequest):
 
     return {
         "predicted_label": pred_label,
-        "label_text": "Likely Fake (Label 1)" if pred_label == 1 else "Likely Real (Label 0)",
+        "label_text": "Likely Real (Label 1)" if pred_label == 1 else "Likely Fake (Label 0)",
         "prob_label_1": round(prob_p1, 4),
         "confidence": round(confidence, 4),
         "calibration_bin": get_calibration_note(prob_p1),
