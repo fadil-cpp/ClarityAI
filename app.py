@@ -17,6 +17,7 @@ from tavily import TavilyClient
 # ---------------------------------------------------------------------------
 PROJECT_DIR = os.getenv("CLARITYAI_DIR", os.path.dirname(os.path.abspath(__file__)))
 MAX_LEN = 400
+MAX_VOCAB = 50000
 GROQ_MODEL = "openai/gpt-oss-120b"
 DISCLAIMER = (
     "ClarityAI analyzes writing style and patterns alongside live web evidence. "
@@ -70,7 +71,10 @@ def predict_proba_texts(texts) -> np.ndarray:
     if isinstance(texts, np.ndarray):
         texts = texts.tolist()
     cleaned = [clean_text(t) for t in texts]
-    seqs = [[word_index[w] for w in c.split() if w in word_index] for c in cleaned]
+    seqs = [
+        [word_index[w] for w in c.split() if w in word_index and word_index[w] < MAX_VOCAB]
+        for c in cleaned
+    ]
     padded = pad_sequences_np(seqs, maxlen=MAX_LEN)
     raw = ort_session.run(None, {input_name: padded})[0]
     p1 = np.asarray(raw, dtype=np.float32).ravel()
@@ -289,50 +293,55 @@ def get_metrics():
 
 @app.post("/api/predict")
 def predict(req: PredictRequest):
-    cleaned = clean_text(req.text)
-    if len(cleaned.split()) < 5:
-        raise HTTPException(
-            status_code=400, detail="Please enter at least 5 words for analysis."
+    try:
+        cleaned = clean_text(req.text)
+        if len(cleaned.split()) < 5:
+            raise HTTPException(
+                status_code=400, detail="Please enter at least 5 words for analysis."
+            )
+
+        snippet = " ".join(cleaned.split()[:120])
+
+        # 1. Core prediction (ONNX Runtime)
+        proba = predict_proba_texts([snippet])[0]
+        prob_p1 = float(proba[1])
+        pred_label = int(prob_p1 >= 0.5)
+        confidence = prob_p1 if pred_label == 1 else (1.0 - prob_p1)
+
+        # 2. Rationale (Groq)
+        rationale = (
+            generate_rationale(snippet, pred_label, prob_p1)
+            if req.include_rationale
+            else ""
         )
 
-    snippet = " ".join(cleaned.split()[:120])
+        # 3. Live Web Verification (RAG)
+        rag_result = run_live_rag(req.text.strip())
 
-    # 1. Core prediction (ONNX Runtime)
-    proba = predict_proba_texts([snippet])[0]
-    prob_p1 = float(proba[1])
-    pred_label = int(prob_p1 >= 0.5)
-    confidence = prob_p1 if pred_label == 1 else (1.0 - prob_p1)
-
-    # 2. Rationale (Groq)
-    rationale = (
-        generate_rationale(snippet, pred_label, prob_p1)
-        if req.include_rationale
-        else ""
-    )
-
-    # 3. Live Web Verification (RAG)
-    rag_result = run_live_rag(req.text.strip())
-
-    return {
-        "predicted_label": pred_label,
-        "label_text": "Likely Real (Label 1)" if pred_label == 1 else "Likely Fake (Label 0)",
-        "prob_label_1": round(prob_p1, 4),
-        "confidence": round(confidence, 4),
-        "calibration_bin": get_calibration_note(prob_p1),
-        "consensus": {
-            "jaccard": 0.0,
-            "trust_level": "Disabled (Lite Mode)",
-            "shared_tokens": [],
-        },
-        "lime": {
-            "latency_sec": 0.0,
-            "tokens": [],
-        },
-        "shap": {
-            "latency_sec": 0.0,
-            "tokens": [],
-        },
-        "rationale": rationale,
-        "rag": rag_result,
-        "disclaimer": DISCLAIMER,
-    }
+        return {
+            "predicted_label": pred_label,
+            "label_text": "Likely Real (Label 1)" if pred_label == 1 else "Likely Fake (Label 0)",
+            "prob_label_1": round(prob_p1, 4),
+            "confidence": round(confidence, 4),
+            "calibration_bin": get_calibration_note(prob_p1),
+            "consensus": {
+                "jaccard": 0.0,
+                "trust_level": "Disabled (Lite Mode)",
+                "shared_tokens": [],
+            },
+            "lime": {
+                "latency_sec": 0.0,
+                "tokens": [],
+            },
+            "shap": {
+                "latency_sec": 0.0,
+                "tokens": [],
+            },
+            "rationale": rationale,
+            "rag": rag_result,
+            "disclaimer": DISCLAIMER,
+        }
+    except HTTPException:
+        raise
+    except Exception as exc:
+        raise HTTPException(status_code=500, detail=str(exc))
