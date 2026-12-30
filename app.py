@@ -233,7 +233,7 @@ def run_live_rag(text: str) -> Dict:
     try:
         search_res = tavily_client.search(
             query=search_query,
-            search_depth="advanced",
+            search_depth="basic",
             max_results=5,
         )
         raw_results = search_res.get("results", [])
