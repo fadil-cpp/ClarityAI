@@ -163,7 +163,7 @@
         <div id="errorBox" class="error"></div>
       </div>
 
-      <!-- Common-Sense Triage Card (Shown when search/model is skipped) -->
+      <!-- Common-Sense Triage Card (Shown when Groq API skips search) -->
       <div id="commonSenseCard" class="card" style="display:none;">
         <div style="display:flex; justify-content:space-between; align-items:center; flex-wrap:wrap; gap:8px;">
           <h3 style="margin:0;">Common Sense Pre-Check</h3>
@@ -312,44 +312,6 @@
       });
     }
 
-    // STEP 1: Instant client-side common-sense heuristic filter (0 API calls)
-    function checkCommonSenseHeuristics(text) {
-      const lower = text.toLowerCase();
-      const redFlags = [
-        {
-          pattern: /unlimited (electricity|energy|power)/i,
-          reason: "Violates conservation of energy / basic thermodynamics."
-        },
-        {
-          pattern: /travel into the past|time machine/i,
-          reason: "Time travel to the past is not supported by known physics."
-        },
-        {
-          pattern: /cure(s|d)? all (human )?diseases/i,
-          reason: "No single substance can cure all human diseases."
-        },
-        {
-          pattern: /grows? wings|turns? into (a|an) \w+ after (eating|drinking)/i,
-          reason: "Biologically impossible human transformation."
-        },
-        {
-          pattern: /(village|city|island) .*disappeared overnight/i,
-          reason: "Physically implausible without major recorded geological events."
-        }
-      ];
-
-      for (const flag of redFlags) {
-        if (flag.pattern.test(lower)) {
-          return {
-            category: "COMMON_SENSE_FALSE",
-            short_reason: flag.reason,
-            source: "js_heuristic"
-          };
-        }
-      }
-      return null;
-    }
-
     function showCommonSenseCard(triage) {
       document.getElementById('resultCard').style.display = 'none';
       document.getElementById('ragCard').style.display = 'none';
@@ -363,10 +325,8 @@
       badge.textContent = triage.category === 'OPINION_OR_CHITCHAT'
         ? 'Opinion / Non-Factual'
         : 'Common Sense Check · No Search Needed';
-      reason.textContent = triage.short_reason || 'Flagged as implausible based on basic scientific or everyday principles.';
-      meta.textContent = triage.source === 'js_heuristic'
-        ? 'Caught instantaneously in-browser by heuristic filter (0 API calls).'
-        : 'Caught by backend LLM triage gate (Tavily web search skipped).';
+      reason.textContent = triage.short_reason || 'Flagged as implausible based on basic scientific, economic, or everyday principles.';
+      meta.textContent = 'Flagged by Groq LLM triage API (Tavily web search skipped).';
     }
 
     async function runPrediction(forceFactCheck = false) {
@@ -381,19 +341,11 @@
         return;
       }
 
-      // Run Step 1 locally unless the user explicitly clicked "Fact-check anyway"
-      if (!forceFactCheck) {
-        const localHit = checkCommonSenseHeuristics(text);
-        if (localHit) {
-          showCommonSenseCard(localHit);
-          status.textContent = 'Skipped web search (common-sense check).';
-          return;
-        }
-      }
-
       document.getElementById('commonSenseCard').style.display = 'none';
       btn.disabled = true;
-      status.textContent = 'Running CNN–LSTM, LIME, SHAP, Groq rationale & Live Web RAG (~10–15s)...';
+      status.textContent = forceFactCheck
+        ? 'Running full check (ONNX + Groq + Tavily RAG)...'
+        : 'Running common-sense triage check...';
 
       try {
         const res = await fetch('/api/predict', {
@@ -408,7 +360,7 @@
         const data = await res.json();
         if (!res.ok) throw new Error(data.detail || 'Prediction failed.');
 
-        // If backend Step 2 LLM triage short-circuited the pipeline
+        // If backend Groq triage short-circuited the pipeline
         if (data.skipped_rag && data.triage) {
           showCommonSenseCard(data.triage);
           status.textContent = 'Skipped web search (LLM triage).';

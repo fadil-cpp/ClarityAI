@@ -97,12 +97,12 @@ tavily_client: Optional[TavilyClient] = (
 
 
 # ---------------------------------------------------------------------------
-# Step 2: Common-Sense Triage Gate (uses existing Groq client)
+# Common-Sense Triage Gate (API-only via existing Groq client)
 # ---------------------------------------------------------------------------
 TRIAGE_PROMPT = """You are a claim triage classifier for ClarityAI.
 Classify the input snippet into exactly ONE of three categories:
-1. "COMMON_SENSE_FALSE": Claims that violate basic laws of physics, biology, or universal reality (e.g., unlimited energy from nothing, time travel to the past, growing wings from herbal medicine, seawater curing all diseases, an entire village vanishing overnight without a trace). These do NOT require web search.
-2. "NEEDS_FACT_CHECK": Claims about real-world events, government policies, announcements, statistics, or plausible science/health news (even if they sound exaggerated or unlikely).
+1. "COMMON_SENSE_FALSE": Claims that violate basic laws of physics, biology, math, or economics, or are completely impossible in reality (e.g., unlimited energy from nothing, time travel to the past, growing wings, seawater curing all diseases, a village vanishing overnight, or a government distributing the entire nation's GDP to citizens). These do NOT require web search.
+2. "NEEDS_FACT_CHECK": Plausible real-world events, specific government policies, announcements, statistics, or science/health news that could realistically happen and should be checked on the web.
 3. "OPINION_OR_CHITCHAT": Subjective opinions, jokes, or non-factual statements.
 
 Respond ONLY in valid JSON with these exact keys:
@@ -229,7 +229,7 @@ def run_live_rag(text: str) -> Dict:
     except Exception:
         search_query = " ".join(text.split()[:12])
 
-    # 2. Retrieve live web evidence via Tavily
+    # 2. Retrieve live web evidence via Tavily (basic = 1 credit/search)
     try:
         search_res = tavily_client.search(
             query=search_query,
@@ -308,7 +308,7 @@ Respond in valid JSON with exactly these two keys:
 # ---------------------------------------------------------------------------
 # FastAPI App
 # ---------------------------------------------------------------------------
-app = FastAPI(title="ClarityAI API", version="2.1.0")
+app = FastAPI(title="ClarityAI API", version="2.2.0")
 app.add_middleware(
     CORSMiddleware,
     allow_origins=["*"],
@@ -356,7 +356,7 @@ def predict(req: PredictRequest):
                 status_code=400, detail="Please enter at least 5 words for analysis."
             )
 
-        # 0. Step 2: Common-Sense Triage Gate (skip if user clicked "Fact-check anyway")
+        # 0. Common-Sense Triage Gate (skip if user clicked "Fact-check anyway")
         if not req.force_fact_check:
             triage = run_common_sense_triage(req.text.strip())
             if not triage.get("requires_fact_check", True):
