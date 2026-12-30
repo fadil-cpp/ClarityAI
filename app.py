@@ -96,6 +96,61 @@ tavily_client: Optional[TavilyClient] = (
 )
 
 
+# ---------------------------------------------------------------------------
+# Step 2: Common-Sense Triage Gate (uses existing Groq client)
+# ---------------------------------------------------------------------------
+TRIAGE_PROMPT = """You are a claim triage classifier for ClarityAI.
+Classify the input snippet into exactly ONE of three categories:
+1. "COMMON_SENSE_FALSE": Claims that violate basic laws of physics, biology, or universal reality (e.g., unlimited energy from nothing, time travel to the past, growing wings from herbal medicine, seawater curing all diseases, an entire village vanishing overnight without a trace). These do NOT require web search.
+2. "NEEDS_FACT_CHECK": Claims about real-world events, government policies, announcements, statistics, or plausible science/health news (even if they sound exaggerated or unlikely).
+3. "OPINION_OR_CHITCHAT": Subjective opinions, jokes, or non-factual statements.
+
+Respond ONLY in valid JSON with these exact keys:
+{
+  "category": "COMMON_SENSE_FALSE" | "NEEDS_FACT_CHECK" | "OPINION_OR_CHITCHAT",
+  "requires_fact_check": true | false,
+  "short_reason": "One concise sentence explaining why."
+}"""
+
+
+def run_common_sense_triage(text: str) -> Dict:
+    if not groq_client:
+        return {
+            "source": "fallback",
+            "category": "NEEDS_FACT_CHECK",
+            "requires_fact_check": True,
+            "short_reason": "Groq client not configured; proceeding to fact-check.",
+        }
+
+    try:
+        resp = groq_client.chat.completions.create(
+            model=GROQ_MODEL,
+            messages=[
+                {"role": "system", "content": TRIAGE_PROMPT},
+                {"role": "user", "content": text[:1500]},
+            ],
+            temperature=0.0,
+            response_format={"type": "json_object"},
+        )
+        parsed = json.loads(resp.choices[0].message.content)
+        category = parsed.get("category", "NEEDS_FACT_CHECK")
+        requires_fc = bool(parsed.get("requires_fact_check", category == "NEEDS_FACT_CHECK"))
+        return {
+            "source": "llm_api",
+            "category": category,
+            "requires_fact_check": requires_fc,
+            "short_reason": parsed.get("short_reason", ""),
+        }
+    except Exception:
+        # Fail open so real claims still get checked normally
+        return {
+            "source": "fallback",
+            "category": "NEEDS_FACT_CHECK",
+            "requires_fact_check": True,
+            "short_reason": "Triage check unavailable; proceeding to fact-check.",
+        }
+
+
 def get_calibration_note(prob_p1: float) -> Dict:
     bins = calibration_metrics.get("bins", [])
     pct = prob_p1 * 100.0
@@ -253,7 +308,7 @@ Respond in valid JSON with exactly these two keys:
 # ---------------------------------------------------------------------------
 # FastAPI App
 # ---------------------------------------------------------------------------
-app = FastAPI(title="ClarityAI API", version="2.0.0")
+app = FastAPI(title="ClarityAI API", version="2.1.0")
 app.add_middleware(
     CORSMiddleware,
     allow_origins=["*"],
@@ -265,6 +320,7 @@ app.add_middleware(
 class PredictRequest(BaseModel):
     text: str
     include_rationale: bool = True
+    force_fact_check: bool = False
 
 
 @app.get("/")
@@ -300,6 +356,16 @@ def predict(req: PredictRequest):
                 status_code=400, detail="Please enter at least 5 words for analysis."
             )
 
+        # 0. Step 2: Common-Sense Triage Gate (skip if user clicked "Fact-check anyway")
+        if not req.force_fact_check:
+            triage = run_common_sense_triage(req.text.strip())
+            if not triage.get("requires_fact_check", True):
+                return {
+                    "skipped_rag": True,
+                    "triage": triage,
+                    "disclaimer": DISCLAIMER,
+                }
+
         snippet = " ".join(cleaned.split()[:120])
 
         # 1. Core prediction (ONNX Runtime)
@@ -319,6 +385,7 @@ def predict(req: PredictRequest):
         rag_result = run_live_rag(req.text.strip())
 
         return {
+            "skipped_rag": False,
             "predicted_label": pred_label,
             "label_text": "Likely Real (Label 1)" if pred_label == 1 else "Likely Fake (Label 0)",
             "prob_label_1": round(prob_p1, 4),

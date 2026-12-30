@@ -16,6 +16,8 @@
       --pos-bg: #fee2e2;
       --neg: #1d4ed8;
       --neg-bg: #dbeafe;
+      --warn: #92400e;
+      --warn-bg: #fef3c7;
     }
     * { box-sizing: border-box; }
     body {
@@ -96,6 +98,18 @@
       cursor: pointer;
     }
     .btn:disabled { opacity: 0.55; cursor: not-allowed; }
+    .btn-ghost {
+      margin-top: 12px;
+      padding: 7px 14px;
+      background: transparent;
+      color: var(--text);
+      border: 1px solid var(--border);
+      border-radius: 6px;
+      font-size: 0.85rem;
+      font-weight: 500;
+      cursor: pointer;
+    }
+    .btn-ghost:hover { background: #f3f3f1; }
     .token-list { display: flex; flex-wrap: wrap; gap: 8px; margin-top: 10px; }
     .chip {
       padding: 4px 10px;
@@ -106,6 +120,7 @@
     }
     .chip.pos { background: var(--pos-bg); color: var(--pos); border-color: #fca5a5; }
     .chip.neg { background: var(--neg-bg); color: var(--neg); border-color: #93c5fd; }
+    .chip.warn { background: var(--warn-bg); color: var(--warn); border-color: #fcd34d; }
     table { width: 100%; border-collapse: collapse; font-size: 0.9rem; }
     th, td { text-align: left; padding: 8px 10px; border-bottom: 1px solid var(--border); }
     th { font-size: 0.78rem; color: var(--muted); text-transform: uppercase; }
@@ -142,10 +157,21 @@
         <h3 style="margin-top:0;">Analyze Article</h3>
         <textarea id="articleInput" placeholder="Paste a news headline or article snippet (at least 5 words)..."></textarea>
         <div>
-          <button id="analyzeBtn" class="btn" onclick="runPrediction()">Analyze Article</button>
+          <button id="analyzeBtn" class="btn" onclick="runPrediction(false)">Analyze Article</button>
           <span id="statusText" style="margin-left:12px; font-size:0.88rem; color:var(--muted);"></span>
         </div>
         <div id="errorBox" class="error"></div>
+      </div>
+
+      <!-- Common-Sense Triage Card (Shown when search/model is skipped) -->
+      <div id="commonSenseCard" class="card" style="display:none;">
+        <div style="display:flex; justify-content:space-between; align-items:center; flex-wrap:wrap; gap:8px;">
+          <h3 style="margin:0;">Common Sense Pre-Check</h3>
+          <span id="csBadge" class="chip warn" style="font-weight:700;">No Fact-Check Needed</span>
+        </div>
+        <p id="csReason" style="margin:10px 0 6px;">—</p>
+        <p id="csMeta" style="font-size:0.82rem; color:var(--muted); margin:0;">—</p>
+        <button class="btn-ghost" onclick="runPrediction(true)">Fact-check anyway</button>
       </div>
 
       <div id="resultCard" class="card" style="display:none;">
@@ -286,7 +312,64 @@
       });
     }
 
-    async function runPrediction() {
+    // STEP 1: Instant client-side common-sense heuristic filter (0 API calls)
+    function checkCommonSenseHeuristics(text) {
+      const lower = text.toLowerCase();
+      const redFlags = [
+        {
+          pattern: /unlimited (electricity|energy|power)/i,
+          reason: "Violates conservation of energy / basic thermodynamics."
+        },
+        {
+          pattern: /travel into the past|time machine/i,
+          reason: "Time travel to the past is not supported by known physics."
+        },
+        {
+          pattern: /cure(s|d)? all (human )?diseases/i,
+          reason: "No single substance can cure all human diseases."
+        },
+        {
+          pattern: /grows? wings|turns? into (a|an) \w+ after (eating|drinking)/i,
+          reason: "Biologically impossible human transformation."
+        },
+        {
+          pattern: /(village|city|island) .*disappeared overnight/i,
+          reason: "Physically implausible without major recorded geological events."
+        }
+      ];
+
+      for (const flag of redFlags) {
+        if (flag.pattern.test(lower)) {
+          return {
+            category: "COMMON_SENSE_FALSE",
+            short_reason: flag.reason,
+            source: "js_heuristic"
+          };
+        }
+      }
+      return null;
+    }
+
+    function showCommonSenseCard(triage) {
+      document.getElementById('resultCard').style.display = 'none';
+      document.getElementById('ragCard').style.display = 'none';
+
+      const csCard = document.getElementById('commonSenseCard');
+      const badge = document.getElementById('csBadge');
+      const reason = document.getElementById('csReason');
+      const meta = document.getElementById('csMeta');
+
+      csCard.style.display = 'block';
+      badge.textContent = triage.category === 'OPINION_OR_CHITCHAT'
+        ? 'Opinion / Non-Factual'
+        : 'Common Sense Check · No Search Needed';
+      reason.textContent = triage.short_reason || 'Flagged as implausible based on basic scientific or everyday principles.';
+      meta.textContent = triage.source === 'js_heuristic'
+        ? 'Caught instantaneously in-browser by heuristic filter (0 API calls).'
+        : 'Caught by backend LLM triage gate (Tavily web search skipped).';
+    }
+
+    async function runPrediction(forceFactCheck = false) {
       const text = document.getElementById('articleInput').value.trim();
       const btn = document.getElementById('analyzeBtn');
       const status = document.getElementById('statusText');
@@ -298,6 +381,17 @@
         return;
       }
 
+      // Run Step 1 locally unless the user explicitly clicked "Fact-check anyway"
+      if (!forceFactCheck) {
+        const localHit = checkCommonSenseHeuristics(text);
+        if (localHit) {
+          showCommonSenseCard(localHit);
+          status.textContent = 'Skipped web search (common-sense check).';
+          return;
+        }
+      }
+
+      document.getElementById('commonSenseCard').style.display = 'none';
       btn.disabled = true;
       status.textContent = 'Running CNN–LSTM, LIME, SHAP, Groq rationale & Live Web RAG (~10–15s)...';
 
@@ -305,10 +399,21 @@
         const res = await fetch('/api/predict', {
           method: 'POST',
           headers: { 'Content-Type': 'application/json' },
-          body: JSON.stringify({ text, include_rationale: true })
+          body: JSON.stringify({
+            text,
+            include_rationale: true,
+            force_fact_check: forceFactCheck
+          })
         });
         const data = await res.json();
         if (!res.ok) throw new Error(data.detail || 'Prediction failed.');
+
+        // If backend Step 2 LLM triage short-circuited the pipeline
+        if (data.skipped_rag && data.triage) {
+          showCommonSenseCard(data.triage);
+          status.textContent = 'Skipped web search (LLM triage).';
+          return;
+        }
 
         document.getElementById('resultCard').style.display = 'block';
         document.getElementById('resLabel').textContent = data.label_text;
